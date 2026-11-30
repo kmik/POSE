@@ -167,6 +167,8 @@ public final class Options {
   public double focal = Double.NaN, sensorWidth = Double.NaN, baseline = 1, scale = 1;
   public double p1 = 4, p2 = 24, ratio = .75, reprojection = 2, uniqueness = .03, voxel = 0;
   public int sgmEdgeScale = 32;
+  // --sgm-p1-edge-scale N: P1 reduced across image edges like P2 (mvsgm only); 0 = constant P1.
+  public int sgmP1EdgeScale = 0;
   // Opt-in depth-edge handling; 0 keeps the previous behaviour exactly.
   public int disparityEdgeErosion = 0, censusEdgeMask = 0, censusShift = 0;
   public double disparityEdgeJump = 2.0;
@@ -249,9 +251,15 @@ public final class Options {
   int mvsgmEdgeTrimCount = 1;
   // --mvsgm-edge-trim R,J,N,median: farther test against the 3x3 median of the labels (outlier-robust).
   boolean mvsgmEdgeTrimMedian;
+  // --mvsgm-gap-carve R,J,F[,far]: image-guided crown-gap carving; 0 = off.
+  int mvsgmGapCarve = 0;
+  double mvsgmGapCarveLabels = 2, mvsgmGapCarveRatio = .8;
+  boolean mvsgmGapCarveFar;
   // --mvsgm-planar-smooth R,T,J: plane fit over same-surface neighbours; 0 = off.
   int mvsgmPlanarSmooth = 0;
   double mvsgmPlanarResidual = .3, mvsgmPlanarBand = 1.5;
+  // --mvsgm-planar-smooth R,T,J,G: smooth only where the reference gray RMS deviation over the window is at most G; 0 = no gate.
+  double mvsgmPlanarTexture = 0;
   /** --mvsgm-cameras-in-flight: cameras whose depth maps are computed at once (0 = auto; 1 = serial). */
   int mvsgmCamerasInFlight = 1;
   /** --mvsgm-tile auto|off|N: tile size for mvsgm depth maps (-1 = auto: 2048 above 16 Mpx; 0 = untiled). */
@@ -596,6 +604,9 @@ public final class Options {
       switch (key) {
         case "--sgm-edge-scale":
           o.sgmEdgeScale = Integer.parseInt(v);
+          break;
+        case "--sgm-p1-edge-scale":
+          o.sgmP1EdgeScale = Integer.parseInt(v);
           break;
         case "--disparity-edge-erosion":
           o.disparityEdgeErosion = Integer.parseInt(v);
@@ -1031,10 +1042,11 @@ public final class Options {
             break;
           }
           String[] parts = t.split(",");
-          if (parts.length > 3) throw new IllegalArgumentException("--mvsgm-planar-smooth must be off, R, R,T or R,T,J");
+          if (parts.length > 4) throw new IllegalArgumentException("--mvsgm-planar-smooth must be off, R, R,T, R,T,J or R,T,J,G");
           o.mvsgmPlanarSmooth = Integer.parseInt(parts[0].strip());
           if (parts.length > 1) o.mvsgmPlanarResidual = number(parts[1].strip());
           if (parts.length > 2) o.mvsgmPlanarBand = number(parts[2].strip());
+          if (parts.length > 3) o.mvsgmPlanarTexture = number(parts[3].strip());
           break;
         }
         case "--mvsgm-edge-trim": {
@@ -1050,6 +1062,21 @@ public final class Options {
           o.mvsgmEdgeTrim = Integer.parseInt(parts[0].strip());
           if (parts.length > 1) o.mvsgmEdgeTrimLabels = number(parts[1].strip());
           if (parts.length > 2) o.mvsgmEdgeTrimCount = Integer.parseInt(parts[2].strip());
+          break;
+        }
+        case "--mvsgm-gap-carve": {
+          String t = v.strip().toLowerCase(Locale.ROOT);
+          if (t.equals("off")) {
+            o.mvsgmGapCarve = 0;
+            break;
+          }
+          String[] parts = t.split(",");
+          if (parts.length > 4 || parts.length == 4 && !parts[3].strip().equals("far"))
+            throw new IllegalArgumentException("--mvsgm-gap-carve must be off, R, R,J, R,J,F or R,J,F,far");
+          o.mvsgmGapCarve = Integer.parseInt(parts[0].strip());
+          if (parts.length > 1) o.mvsgmGapCarveLabels = number(parts[1].strip());
+          if (parts.length > 2) o.mvsgmGapCarveRatio = number(parts[2].strip());
+          o.mvsgmGapCarveFar = parts.length == 4;
           break;
         }
         case "--mvsgm-cameras-in-flight":
@@ -1986,6 +2013,8 @@ public final class Options {
     choice(o.compute, "--compute", "cpu", "auto", "gpu");
     choice(o.matchingCost, "--matching-cost", "census", "ad-census", "census-gradient", "zncc");
     choice(o.medianMode, "--median-mode", "edge-preserving", "classic");
+    if (o.sgmP1EdgeScale < 0 || o.sgmP1EdgeScale > 255)
+      throw new IllegalArgumentException("--sgm-p1-edge-scale must be 0..255");
     if (o.sgmEdgeScale < 0 || o.sgmEdgeScale > 255 || o.medianMaxChange < 0)
       throw new IllegalArgumentException(
           "--sgm-edge-scale must be 0..255; --median-max-change must be nonnegative pixels");
@@ -2074,9 +2103,13 @@ public final class Options {
           || o.mvsgmEdgeTrim > 0 && o.mvsgmEdgeTrimCount > (2 * o.mvsgmEdgeTrim + 1) * (2 * o.mvsgmEdgeTrim + 1) - 1)
         throw new IllegalArgumentException("--mvsgm-edge-trim must be off or R,J,N with R 0..8 pixels, J >0..64 labels"
             + " and N 1..(2R+1)^2-1 farther neighbours");
+      if (o.mvsgmGapCarve < 0 || o.mvsgmGapCarve > 8 || !(o.mvsgmGapCarveLabels > 0) || o.mvsgmGapCarveLabels > 64
+          || !(o.mvsgmGapCarveRatio > 0) || o.mvsgmGapCarveRatio > 1)
+        throw new IllegalArgumentException("--mvsgm-gap-carve must be off or R[,J[,F[,far]]] with R 0..8 pixels, J >0..64 labels and F >0..1");
       if (o.mvsgmPlanarSmooth < 0 || o.mvsgmPlanarSmooth > 8 || !(o.mvsgmPlanarResidual > 0) || o.mvsgmPlanarResidual > 16
-          || !(o.mvsgmPlanarBand > 0) || o.mvsgmPlanarBand > 64)
-        throw new IllegalArgumentException("--mvsgm-planar-smooth must be off or R[,T[,J]] with R 0..8 pixels, T >0..16 and J >0..64 labels");
+          || !(o.mvsgmPlanarBand > 0) || o.mvsgmPlanarBand > 64 || !(o.mvsgmPlanarTexture >= 0) || o.mvsgmPlanarTexture > 255)
+        throw new IllegalArgumentException("--mvsgm-planar-smooth must be off or R[,T[,J[,G]]] with R 0..8 pixels, T >0..16,"
+            + " J >0..64 labels and G 0..255 gray levels");
       if (Double.isFinite(o.twoViewConfidenceThreshold)) {
         System.out.println(
             "Note: --two-view-confidence-threshold applies to pair SGM only; ignored with"
@@ -2619,6 +2652,11 @@ public final class Options {
     out.mvsgmPlanarSmooth = mvsgmPlanarSmooth;
     out.mvsgmPlanarResidual = mvsgmPlanarResidual;
     out.mvsgmPlanarBand = mvsgmPlanarBand;
+    out.mvsgmPlanarTexture = mvsgmPlanarTexture;
+    out.mvsgmGapCarve = mvsgmGapCarve;
+    out.mvsgmGapCarveLabels = mvsgmGapCarveLabels;
+    out.mvsgmGapCarveRatio = mvsgmGapCarveRatio;
+    out.mvsgmGapCarveFar = mvsgmGapCarveFar;
     out.mvsgmCamerasInFlight = mvsgmCamerasInFlight;
     out.mvsgmTile = mvsgmTile;
     try {
@@ -3044,6 +3082,11 @@ Dense stereo / SGM:
       Effective P2=max(scaled P1+1, floor(scaled P2*N/(N+intensity difference))).
       N=0 restores constant P2. Applies per path to grayscale values, including
       reverse matching and streamed strip boundaries, identically on CPU/GPU.
+  --sgm-p1-edge-scale N
+      Intensity scale for reducing P1 across image edges, for --dense-method mvsgm
+      (default: 0 = constant P1; 0..255). Effective P1=max(1, floor(scaled P1*N/
+      (N+intensity difference))): small depth steps stay cheap in textured canopy
+      and costly on uniform surfaces. Identical on CPU/GPU.
   --census-edge-mask T
       Opt-in edge-limited ("weighted") census, default 0 = off. Only census comparisons
       whose neighbour lies within T grey levels of the window centre in the reference
@@ -3205,13 +3248,21 @@ Point filtering and multi-view fusion:
       matching cost has real information between whole pixels instead of interpolating
       whole-pixel costs. Depths lock less to whole labels (crown and ground detail).
       Same labels and SGM time; neighbour canvases take 4x the memory.
-  --mvsgm-planar-smooth off|R[,T[,J]]
+  --mvsgm-planar-smooth off|R[,T[,J[,G]]]
       mvsgm (default 3,0.5,1.5): fits a plane (inverse depth is linear in the image on a planar
       surface) to the neighbours within R pixels whose labels are within J of the pixel
       (1.5 when omitted; the same surface, so roof edges do not mix with the ground);
       where the fit residual is at most T labels (0.3 when omitted: ground, roofs, roads) the
       depth becomes the plane value, elsewhere (tree crowns) it is kept. One label is
-      about one pixel of image motion. A single pass per depth map.
+      about one pixel of image motion. A single pass per depth map. With G > 0 a depth is
+      smoothed only where the reference image is uniform: the RMS deviation of its gray
+      values over the window is at most G (textured canopy is left alone; 0 = no gate).
+  --mvsgm-gap-carve off|R[,J[,F[,far]]]
+      mvsgm (default off): image-guided crown-gap carving, before --mvsgm-edge-trim. A depth
+      with a farther depth (more than J labels, 2 when omitted) within R pixels lies on the near
+      side of a jump; if its reference gray value is below F (0.8 when omitted) times the 90th-percentile
+      gray of the near-side depths around it, it is a dark gap or shadow that matching covered
+      with the crown: it is removed, or with far takes the median of the farther depths.
   --mvsgm-edge-trim off|R[,J[,N[,median]]]
       mvsgm (default 2,2,2,median): removes depths that have a farther depth, by more than J
       labels (default 2; one label is about one pixel of image motion), within R pixels

@@ -251,7 +251,7 @@ final class GpuBandedStereo {
         args.addAll(sumArgs);
         Collections.addAll(
             args, metadata, ma, ga, w, h, dx, dy, StereoCost.penalty(o.p1, o),
-            StereoCost.p2(o), o.sgmEdgeScale, direction == 0 ? 1 : 0, cap, lanes, lines,
+            StereoCost.p2(o), o.sgmEdgeScale, 0, direction == 0 ? 1 : 0, cap, lanes, lines,
             new GpuSgm.Local(4L * (2L * cap * per + 2L * per)));
         cl.run(paths, groups * group, args.toArray());
       }
@@ -406,7 +406,7 @@ int blength(int line,int lines,int w,int h,int dx,int dy){
 }
 // S lanes per path line, G/S lines per work-group; every line keeps its own continuous state.
 __kernel void bpaths(CP,SP,__global const int *bands,
- __global const uchar *valid,__global const uchar *gray,int w,int h,int dx,int dy,int p1,int p2,int edgeScale,int clear,int cap,int S,int lines,__local int *state) {
+ __global const uchar *valid,__global const uchar *gray,int w,int h,int dx,int dy,int p1,int p2,int edgeScale,int p1Scale,int clear,int cap,int S,int lines,__local int *state) {
   __global const int *low=bands,*count=bands+w*h,*offset=bands+2*w*h;
   int tid=get_local_id(0),G=get_local_size(0),lane=tid%S,slot=tid/S,per=G/S,line=get_group_id(0)*per+slot,x=0,y=0;
   int steps=0;for(int s=0;s<per;s++)steps=max(steps,blength(get_group_id(0)*per+s,lines,w,h,dx,dy));
@@ -421,8 +421,9 @@ __kernel void bpaths(CP,SP,__global const int *bands,
       int has=step>0&&px>=0&&px<w&&py>=0&&py<h&&valid[py*w+px]&&pn>0;
       int at=offset[p];lo=low[p];n=count[p];
       int localP2=p2;if(has&&edgeScale>0){int difference=abs((int)gray[p]-(int)gray[py*w+px]);localP2=max(p1+1,(int)((long)p2*edgeScale/(edgeScale+difference)));}
+      int localP1=p1;if(has&&p1Scale>0){int difference=abs((int)gray[p]-(int)gray[py*w+px]);localP1=max(1,(int)((long)p1*p1Scale/(p1Scale+difference)));}
       for(int k=lane;k<n;k+=S){int v=cget(at+k,CA);
-        if(has){int j=lo+k-plo,t=pmin+localP2;if(j>=0&&j<pn)t=min(t,prev[j]);if(j-1>=0&&j-1<pn)t=min(t,prev[j-1]+p1);if(j+1>=0&&j+1<pn)t=min(t,prev[j+1]+p1);v+=t-pmin;}
+        if(has){int j=lo+k-plo,t=pmin+localP2;if(j>=0&&j<pn)t=min(t,prev[j]);if(j-1>=0&&j-1<pn)t=min(t,prev[j-1]+localP1);if(j+1>=0&&j+1<pn)t=min(t,prev[j+1]+localP1);v+=t-pmin;}
         next[k]=v;mine=min(mine,v);sset(at+k,clear?v:sget(at+k,SA)+v,SA);
       }
     }

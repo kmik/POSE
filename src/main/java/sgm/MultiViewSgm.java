@@ -528,14 +528,20 @@ final class MultiViewSgm {
       for (int x = 0; x < w; x++) row[y * w + x] = x + r < w && ok[x + r] >= 2 * r + 1 ? 1 : 0;
     });
     boolean[] out = new boolean[w * h];
-    IntStream.range(0, w).parallel().forEach(x -> {
-      int run = 0;
-      int[] ok = new int[h];
+    // Vertical: the same run counts, row by row over blocks of columns (sequential memory access);
+    // out at y is the run ending at y + r.
+    int block = 256, blocks = Math.ceilDiv(w, block);
+    IntStream.range(0, blocks).parallel().forEach(bk -> {
+      int x0 = bk * block, x1 = Math.min(w, x0 + block);
+      int[] run = new int[x1 - x0];
       for (int y = 0; y < h; y++) {
-        run = row[y * w + x] != 0 ? run + 1 : 0;
-        ok[y] = run;
+        int base = y * w;
+        for (int x = x0; x < x1; x++) {
+          int k = x - x0;
+          run[k] = row[base + x] != 0 ? run[k] + 1 : 0;
+          if (y - r >= 0 && run[k] >= 2 * r + 1) out[(y - r) * w + x] = true;
+        }
       }
-      for (int y = 0; y < h; y++) out[y * w + x] = y + r < h && ok[y + r] >= 2 * r + 1;
     });
     return out;
   }
@@ -906,14 +912,15 @@ final class MultiViewSgm {
           int prevBase = has ? offset[q] - prevRowBase : 0;
           int minPrev = has ? (dy == 0 ? rowMin : previousMin)[px] : 0;
           int localP2 = has ? StereoCost.pathP2(p1, p2, o.sgmEdgeScale, ref.gray, p, q) : p2;
+          int localP1 = has ? StereoCost.pathP1(p1, o.sgmP1EdgeScale, ref.gray, p, q) : p1;
           int currentMin = Integer.MAX_VALUE, dest = at - rowBase;
           for (int j = 0; j < cnt; j++) {
             int value = cost[at + j];
             if (has) {
               int kk = lo + j - plo, t = minPrev + localP2;
               if (kk >= 0 && kk < pn) t = Math.min(t, prev[prevBase + kk]);
-              if (kk - 1 >= 0 && kk - 1 < pn) t = Math.min(t, prev[prevBase + kk - 1] + p1);
-              if (kk + 1 >= 0 && kk + 1 < pn) t = Math.min(t, prev[prevBase + kk + 1] + p1);
+              if (kk - 1 >= 0 && kk - 1 < pn) t = Math.min(t, prev[prevBase + kk - 1] + localP1);
+              if (kk + 1 >= 0 && kk + 1 < pn) t = Math.min(t, prev[prevBase + kk + 1] + localP1);
               value += t - minPrev;
             }
             row[dest + j] = value;
@@ -1531,9 +1538,12 @@ final class MultiViewSgm {
       for (int p = 0; p < n; p++) if (!(label[p] == before[p]) && Float.isFinite(before[p])) median++;
     }
     long speckles = CensusSgm.removeSpeckles(label, w, h, o.speckleSize, 1.0, o.speckleConnectivity);
+    long carved = o.mvsgmGapCarve > 0
+        ? gapCarve(label, w, h, ref.gray, o.mvsgmGapCarve, o.mvsgmGapCarveLabels, o.mvsgmGapCarveRatio, o.mvsgmGapCarveFar) : 0;
     long trimmed = o.mvsgmEdgeTrim > 0 ? edgeTrim(label, w, h, o.mvsgmEdgeTrim, o.mvsgmEdgeTrimLabels, o.mvsgmEdgeTrimCount, o.mvsgmEdgeTrimMedian) : 0;
     long planar = o.mvsgmPlanarSmooth > 0
-        ? planarSmooth(label, w, h, o.mvsgmPlanarSmooth, o.mvsgmPlanarResidual, o.mvsgmPlanarBand) : 0;
+        ? planarSmooth(label, w, h, o.mvsgmPlanarSmooth, o.mvsgmPlanarResidual, o.mvsgmPlanarBand,
+            o.mvsgmPlanarTexture > 0 ? ref.gray : null, o.mvsgmPlanarTexture) : 0;
     float[] depth = new float[n];
     final float[] filtered = label;
     long[] validBands = new long[bands];
@@ -1554,6 +1564,7 @@ final class MultiViewSgm {
         "speckle_rejected", speckles, "valid", valid);
     if (o.mvsgmEdgeTrim > 0) report.put("edge_trimmed", trimmed);
     if (o.mvsgmPlanarSmooth > 0) report.put("planar_smoothed", planar);
+    if (o.mvsgmGapCarve > 0) report.put("gap_carved", carved);
     if (dataFit) {
       long fitted = 0;
       for (long f : dataFitted) fitted += f;
@@ -1644,16 +1655,64 @@ final class MultiViewSgm {
         for (int yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++)
           for (int xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) {
             float u = src[yy * w + xx];
-            if (Float.isFinite(u)) v[n++] = u;
+            if (!Float.isFinite(u)) continue;
+            // Insertion into the sorted prefix (at most 9 finite values: the same order as Arrays.sort).
+            int i = n++;
+            while (i > 0 && v[i - 1] > u) {
+              v[i] = v[i - 1];
+              i--;
+            }
+            v[i] = u;
           }
-        if (n < 5) out[y * w + x] = Float.NaN;
-        else {
-          Arrays.sort(v, 0, n);
-          out[y * w + x] = v[n / 2];
-        }
+        out[y * w + x] = n < 5 ? Float.NaN : v[n / 2];
       }
     });
     return out;
+  }
+
+  /**
+   * --mvsgm-gap-carve R,J,F[,far]: image-guided crown-gap carving. A label with a farther surface (a
+   * label more than J smaller) within the (2R+1)^2 window is on the near side of a depth jump; when its
+   * reference gray value is below F times the 90th-percentile gray of the near-side labels in the window (within
+   * J of it, at least 3), it is a dark gap or shadow pixel that SGM covered with the crown: it is removed,
+   * or with {@code far} takes the median of the farther labels. Decided on the input labels and gray
+   * (order- and thread-independent). Returns the number of labels changed.
+   */
+  long gapCarve(float[] label, int w, int h, byte[] gray, int r, double jump, double ratio, boolean far) {
+    float[] src = label.clone();
+    long[] changed = new long[h];
+    int window = (2 * r + 1) * (2 * r + 1);
+    parallel(h, y -> {
+      int[] nearGray = new int[window];
+      float[] farLabel = new float[window];
+      long n0 = 0;
+      for (int x = 0; x < w; x++) {
+        int p = y * w + x;
+        float v = src[p];
+        if (!Float.isFinite(v)) continue;
+        int nn = 0, nf = 0;
+        for (int yy = Math.max(0, y - r); yy <= Math.min(h - 1, y + r); yy++)
+          for (int xx = Math.max(0, x - r); xx <= Math.min(w - 1, x + r); xx++) {
+            int q = yy * w + xx;
+            float u = src[q];
+            if (!Float.isFinite(u)) continue;
+            if (u < v - jump) farLabel[nf++] = u;
+            else if (Math.abs(u - v) <= jump) nearGray[nn++] = gray[q] & 255;
+          }
+        if (nf == 0 || nn < 3) continue;
+        Arrays.sort(nearGray, 0, nn);
+        if ((gray[p] & 255) >= ratio * nearGray[(int) (.9 * (nn - 1))]) continue;
+        if (far) {
+          Arrays.sort(farLabel, 0, nf);
+          label[p] = farLabel[nf / 2];
+        } else label[p] = Float.NaN;
+        n0++;
+      }
+      changed[y] = n0;
+    });
+    long total = 0;
+    for (long c : changed) total += c;
+    return total;
   }
 
   /**
@@ -1665,6 +1724,15 @@ final class MultiViewSgm {
    * Returns the number of labels replaced.
    */
   long planarSmooth(float[] label, int w, int h, int r, double residual, double band) {
+    return planarSmooth(label, w, h, r, residual, band, null, 0);
+  }
+
+  /**
+   * As above; with {@code gray} (the reference image, w x h) a label is replaced only where the RMS
+   * deviation of the gray values over the clipped window is at most {@code texture} (uniform fields,
+   * roads and roofs; textured canopy keeps its labels).
+   */
+  long planarSmooth(float[] label, int w, int h, int r, double residual, double band, byte[] gray, double texture) {
     float[] src = label.clone();
     long[] changed = new long[h];
     int minimum = ((2 * r + 1) * (2 * r + 1) + 1) / 2;
@@ -1674,29 +1742,31 @@ final class MultiViewSgm {
         int p = y * w + x;
         float v = src[p];
         if (!Float.isFinite(v)) continue;
-        double n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sz = 0, szx = 0, szy = 0, szz = 0;
-        for (int dy = -r; dy <= r; dy++) {
-          int yy = y + dy;
-          if (yy < 0 || yy >= h) continue;
-          for (int dx = -r; dx <= r; dx++) {
-            int xx = x + dx;
-            if (xx < 0 || xx >= w) continue;
-            float u = src[yy * w + xx];
+        // Offset sums are integers (exact as int, the same doubles as summing in double); the depth
+        // sums keep their order. Window bounds are clipped once per pixel.
+        int in = 0, ix = 0, iy = 0, ixx = 0, iyy = 0, ixy = 0;
+        double sz = 0, szx = 0, szy = 0, szz = 0;
+        int dyLo = Math.max(-r, -y), dyHi = Math.min(r, h - 1 - y), dxLo = Math.max(-r, -x), dxHi = Math.min(r, w - 1 - x);
+        for (int dy = dyLo; dy <= dyHi; dy++) {
+          int base = (y + dy) * w + x;
+          for (int dx = dxLo; dx <= dxHi; dx++) {
+            float u = src[base + dx];
             if (!Float.isFinite(u) || Math.abs(u - v) > band) continue;
             double z = u - v;
-            n++;
-            sx += dx;
-            sy += dy;
-            sxx += dx * dx;
-            syy += dy * dy;
-            sxy += dx * dy;
+            in++;
+            ix += dx;
+            iy += dy;
+            ixx += dx * dx;
+            iyy += dy * dy;
+            ixy += dx * dy;
             sz += z;
             szx += z * dx;
             szy += z * dy;
             szz += z * z;
           }
         }
-        if (n < minimum) continue;
+        if (in < minimum) continue;
+        double n = in, sx = ix, sy = iy, sxx = ixx, syy = iyy, sxy = ixy;
         // Normal equations [n sx sy; sx sxx sxy; sy sxy syy] (a b c) = (sz szx szy), by Cramer.
         double det = n * (sxx * syy - sxy * sxy) - sx * (sx * syy - sxy * sy) + sy * (sx * sxy - sxx * sy);
         if (Math.abs(det) < 1e-9) continue;
@@ -1705,6 +1775,19 @@ final class MultiViewSgm {
         double c = (n * (sxx * szy - szx * sxy) - sx * (sx * szy - szx * sy) + sz * (sx * sxy - sxx * sy)) / det;
         double rss = szz - (a * sz + b * szx + c * szy);
         if (Math.sqrt(Math.max(0, rss) / n) > residual) continue;
+        if (gray != null) {
+          long gs = 0, gss = 0;
+          int gn = 0;
+          for (int dy = dyLo; dy <= dyHi; dy++)
+            for (int dx = dxLo, base = (y + dy) * w + x; dx <= dxHi; dx++) {
+              int g = gray[base + dx] & 255;
+              gs += g;
+              gss += g * g;
+              gn++;
+            }
+          double mean = (double) gs / gn;
+          if (gss / (double) gn - mean * mean > texture * texture) continue;
+        }
         label[p] = (float) (v + a);
         n0++;
       }

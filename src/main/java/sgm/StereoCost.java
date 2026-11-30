@@ -55,6 +55,13 @@ final class StereoCost {
   }
 
   /** Integer edge-aware jump penalty, identical for CPU/GPU and strip-boundary predecessors. */
+  /** --sgm-p1-edge-scale: P1 reduced across an intensity step (scale 0 = p1); mirrored in bpaths. */
+  static int pathP1(int p1, int scale, byte[] gray, int current, int previous) {
+    if (scale == 0) return p1;
+    int difference = Math.abs((gray[current] & 255) - (gray[previous] & 255));
+    return Math.max(1, (int) ((long) p1 * scale / (scale + difference)));
+  }
+
   static int pathP2(int p1, int p2, int scale, byte[] gray, int current, int previous) {
     if (scale == 0) return p2;
     int difference = Math.abs((gray[current] & 255) - (gray[previous] & 255));

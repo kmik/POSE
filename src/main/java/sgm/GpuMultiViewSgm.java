@@ -236,7 +236,7 @@ final class GpuMultiViewSgm {
         args = new ArrayList<>(costArgs);
         args.addAll(sumArgs);
         Collections.addAll(
-            args, metadata, refUse, refGray, w, h, dx, dy, p1, p2, o.sgmEdgeScale,
+            args, metadata, refUse, refGray, w, h, dx, dy, p1, p2, o.sgmEdgeScale, o.sgmP1EdgeScale,
             direction == 0 ? 1 : 0, cap, lanes, lines, new GpuSgm.Local(4L * (2L * cap * per + 2L * per)));
         cl.run(paths, groups * group, args.toArray());
       }

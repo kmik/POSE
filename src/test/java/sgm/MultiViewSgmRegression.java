@@ -363,6 +363,83 @@ final class MultiViewSgmRegression {
       check(sides, "planar smoothing keeps both sides of a roof edge apart");
     }
 
+    // 10. --sgm-p1-edge-scale: P1 lowered across intensity steps, still accurate, GPU = CPU.
+    {
+      check(StereoCost.pathP1(32, 0, new byte[] {0, (byte) 200}, 1, 0) == 32
+              && StereoCost.pathP1(32, 8, new byte[] {10, 10}, 1, 0) == 32
+              && StereoCost.pathP1(32, 8, new byte[] {0, 24}, 1, 0) == 8
+              && StereoCost.pathP1(32, 8, new byte[] {0, (byte) 255}, 1, 0) == 1,
+          "adaptive P1 formula");
+      Options ao = o.copy();
+      ao.sgmP1EdgeScale = 8;
+      MultiViewSgm adaptive = new MultiViewSgm(ao);
+      int[] asum = adaptive.cpuSummary(plan, full);
+      check(!Arrays.equals(asum, cpu), "adaptive P1 changes the solve");
+      MultiViewSgm.DepthMap amap = adaptive.select(plan, asum);
+      int agood = 0, aused = 0;
+      for (int y = 10; y < H - 10; y++)
+        for (int x = 10; x < W - 10; x++) {
+          int p = y * W + x;
+          if (!reference.use[p] || nearEdge(truth, x, y)) continue;
+          aused++;
+          if (amap.depth()[p] > 0 && Math.abs(amap.depth()[p] - truth[p]) <= .005 * truth[p]) agood++;
+        }
+      check(aused > 0 && agood >= .9 * aused, "adaptive-P1 depth within 0.5% for " + agood + " of " + aused + " pixels");
+      Options ag = ao.copy();
+      ag.compute = "auto";
+      MultiViewSgm agm = new MultiViewSgm(ag);
+      if (GpuMultiViewSgm.use(ag, agm, plan, full)) {
+        try (var session = new GpuMultiViewSgm.Session(ag, agm, plan, 0)) {
+          check(Arrays.equals(session.summary(full), asum), "GPU adaptive-P1 summary equals the CPU reference");
+        }
+      }
+    }
+
+    // 11. --mvsgm-planar-smooth R,T,J,G: the texture gate smooths uniform image areas only.
+    {
+      int pw = 40, ph = 30;
+      float[] noisy = new float[pw * ph];
+      byte[] flat = new byte[pw * ph], textured = new byte[pw * ph];
+      Random r = new Random(11);
+      for (int p = 0; p < noisy.length; p++) {
+        noisy[p] = (float) (20 + .05 * (p % pw) + .1 * r.nextGaussian());
+        flat[p] = (byte) 120;
+        textured[p] = (byte) (r.nextBoolean() ? 60 : 180);
+      }
+      float[] plain = noisy.clone(), gatedFlat = noisy.clone(), gatedTex = noisy.clone(), open = noisy.clone();
+      long np = mv.planarSmooth(plain, pw, ph, 3, .5, 1.5);
+      long nf = mv.planarSmooth(gatedFlat, pw, ph, 3, .5, 1.5, flat, 8);
+      long nt = mv.planarSmooth(gatedTex, pw, ph, 3, .5, 1.5, textured, 8);
+      long no = mv.planarSmooth(open, pw, ph, 3, .5, 1.5, textured, 255);
+      check(np > 0 && nf == np && Arrays.equals(plain, gatedFlat), "texture gate smooths a uniform image area like no gate");
+      check(nt == 0 && Arrays.equals(gatedTex, noisy), "texture gate keeps the labels under a textured image");
+      check(no == np && Arrays.equals(open, plain), "texture gate 255 equals no gate");
+    }
+
+    // 12. --mvsgm-gap-carve R,J,F[,far]: dark pixels under the crown's labels next to a farther surface go.
+    {
+      int pw = 30, ph = 20;
+      float[] lab = new float[pw * ph];
+      byte[] gr = new byte[pw * ph];
+      for (int y = 0; y < ph; y++)
+        for (int x = 0; x < pw; x++) {
+          int p = y * pw + x;
+          lab[p] = x < 20 ? 30 : 20; // crown labels over x < 20, the farther ground beyond
+          gr[p] = (byte) (x >= 16 && x < 20 ? 40 : 150); // x 16..19: a dark gap covered by the crown's labels
+        }
+      float[] removed = lab.clone(), farred = lab.clone();
+      long nr = mv.gapCarve(removed, pw, ph, gr, 4, 2, .8, false);
+      long nf = mv.gapCarve(farred, pw, ph, gr, 4, 2, .8, true);
+      boolean ok = nr == 4L * ph && nf == nr;
+      for (int y = 0; y < ph; y++)
+        for (int x = 0; x < pw; x++) {
+          int p = y * pw + x;
+          boolean gap = x >= 16 && x < 20;
+          ok &= gap ? Float.isNaN(removed[p]) && farred[p] == 20 : removed[p] == lab[p] && farred[p] == lab[p];
+        }
+      check(ok, "gap carving removes (or sets far) only the dark covered gap pixels (" + nr + ")");
+    }
+
     // 5. Options.
     java.nio.file.Path input;
     try {
