@@ -927,6 +927,7 @@ final class Pipeline {
     String coordinates = state.string("coordinates");
     Path finalConstraints = options.output.resolve("01_calibration/constraints.json");
     Georeference.Result georeference = Georeference.align(frames, features.tracks, options);
+    ComponentAlignment.run(frames, features.tracks, options, options.output.resolve("04_geometry/component_alignment.json"));
     if (!SharedCalibration.same(calibration, frames.get(0).calibration)) {
       // The GPS-weighted adjustment refitted the shared lens; publish it like the bundle result.
       calibration = frames.get(0).calibration;

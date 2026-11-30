@@ -14,7 +14,9 @@ import org.opencv.core.*;
  *       main model by a similarity transform from the images both models contain (camera centres
  *       and viewing axes), or, with fewer than two of those, from GPS positions (both models
  *       fitted to local east/north/up; a nearly straight strip of cameras gets its roll from the
- *       ground-plane normal of its tie points). A merge whose fit is poor is rejected. After each
+ *       ground-plane normal of its tie points). A merge whose fit is poor is rejected (a GPS merge
+ *       allows up to {@link #GPS_UNUSABLE} metres when --component-alignment fits it onto the main
+ *       block's surface after georeferencing). After each
  *       merge a joint bundle and an ordinary PnP retry pass run.
  *   <li>GPS-checked PnP: remaining images are tried with a lower inlier minimum
  *       ({@link #RELAXED_INLIERS}), accepted only when the solved camera lands where its GPS
@@ -427,6 +429,10 @@ final class RegistrationRecovery {
         mainToGps = toGps(frames, mainCameras, enu, tracks, inMain);
         if (mainToGps != null && mainToGps.rms() <= GPS_UNUSABLE) {
           double gpsLimit = Math.max(GPS_FACTOR * mainToGps.rms(), GPS_FLOOR);
+          // With --component-alignment the GPS placement is only the start of the surface fit after
+          // georeferencing: GPS of another flight may disagree by metres (heights especially), so the
+          // merge accepts fits up to GPS_UNUSABLE instead of regrowing the same model from other seeds.
+          if (ComponentAlignment.active(o)) gpsLimit = Math.max(gpsLimit, GPS_UNUSABLE);
           if (modelToGps.rms() <= gpsLimit) {
             fit =
                 new Fit(

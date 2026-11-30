@@ -390,6 +390,8 @@ public final class Options {
   public int featureGrid = 0;
   /** Unregistered images after alignment: off, or further models merged into the main one. */
   public String registrationRecovery = "off";
+  /** --component-alignment auto|off: surface fit of GPS-merged recovery blocks after georeferencing. */
+  public String componentAlignment = "auto";
   /** After matching: match weakly connected images against more candidates. */
   public String matchRepair = "off";
   public int matchRepairCandidates = 8, matchRepairMinPairs = 2;
@@ -1165,6 +1167,11 @@ public final class Options {
           if (!v.equals("off") && !v.equals("on"))
             throw new IllegalArgumentException("--registration-recovery requires off|on");
           o.registrationRecovery = v;
+          break;
+        case "--component-alignment":
+          if (!v.equals("off") && !v.equals("auto"))
+            throw new IllegalArgumentException("--component-alignment requires auto|off");
+          o.componentAlignment = v;
           break;
         case "--match-repair":
           if (!v.equals("off") && !v.equals("on"))
@@ -4185,6 +4192,13 @@ Additional workflow controls:
       without those, through GPS positions, then retry the rest with PnP checked against GPS
       (fewer inliers accepted when the camera lands where its GPS says). The reason for every
       unregistered image is in 04_geometry/registration.json either way.
+  --component-alignment auto|off
+      With --registration-recovery on (default auto): after georeferencing, a block that shares
+      no tie points with the main block (merged through GPS only, e.g. an oblique orbit beside a
+      nadir grid) is fitted onto the main block's tie-point surface by a similarity transform
+      (robust point-to-plane ICP from the GPS placement), so both meet in the dense cloud;
+      recovery then accepts GPS merges whose camera fit to GPS is within 15 m RMS.
+      Not used with supplied orientations. Report: 04_geometry/component_alignment.json.
   --registration-pose-check off|on
       Incremental registration (default: off). on, when every image has GPS: a camera solved
       by PnP is rejected (and retried later) if it lands more than max(3 x fit RMS, 3 m) from

@@ -69,6 +69,7 @@ public final class SelfTest {
     checks += GpuRangeGuardRegression.run();
     checks += GpuTsgmRegression.run();
     checks += MultiViewSgmRegression.run();
+    checks += ComponentAlignmentRegression.run(root.resolve("component-alignment"));
     checks += OptimalMvsgmNeighborsRegression.run(root.resolve("optimal-neighbors"));
       checks += GpuMvsgmCensusRegression.run();
       checks += GpuSharedContextRegression.run();
