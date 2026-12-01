@@ -87,6 +87,27 @@ final class UltraCamInphoRegression {
 
     multiCamera(root, pdf, eo, portrait);
 
+    // Names listed with their extension: PHOTO_NUM without it, PHOTO_FILE not doubled, images still found.
+    Path named = root.resolve("named.txt");
+    Files.writeString(named, "east_0001.tif\t359581.3654\t6769824.8068\t7882.0084\t0.0\t0.0\t0.0\nwest_0002.TIF\t348058.0144\t6809039.2914\t7879.8824\t0.0\t0.0\t180.0\n");
+    List<String> namedWarnings = new ArrayList<>();
+    List<UltraCamInpho.Exterior> namedList = UltraCamInpho.readExteriors(named, namedWarnings);
+    check(namedList.get(0).name().equals("east_0001") && namedList.get(1).fileName(".tif").equals("west_0002.TIF") && namedWarnings.isEmpty(), "names with an extension");
+    UltraCamInpho.Result nr = UltraCamInpho.convert(new UltraCamInpho.Settings(named, pdf, root.resolve("named.prj"), null, ".tif", "along-track", "pan", "deg", null, null));
+    String ntext = Files.readString(nr.output());
+    check(ntext.contains("$PHOTO_NUM : east_0001\n  $PHOTO_FILE : east_0001.tif\n") && !ntext.contains(".tif.tif") && !ntext.contains(".TIF.tif"), "photo file not doubled");
+    UltraCamInpho.Result nri = UltraCamInpho.convert(new UltraCamInpho.Settings(named, pdf, root.resolve("named-i.prj"), portrait, ".tif", "auto", "pan", "deg", null, null));
+    check(nri.warnings().isEmpty() && Files.readString(nri.output()).contains("$PHOTO_FILE : " + portrait.resolve("east_0001.tif").toAbsolutePath()), "images found for names with an extension: " + nri.warnings());
+
+    // Image path on another machine: written as text with the prefix's separator, not checked.
+    Path served = root.resolve("served.prj");
+    check(UltraCamInpho.main(new String[] {"--exteriors", named.toString(), "--calibration-report", pdf.toString(), "--image-path-prefix", "/work1/blocks/p1/PHOTO/",
+        "--output", served.toString(), "--angle-unit", "deg"}) == 0
+        && Files.readString(served).contains("$PHOTO_FILE : /work1/blocks/p1/PHOTO/east_0001.tif\n")
+        && Files.readString(served).contains("$PHOTO_FILE : /work1/blocks/p1/PHOTO/west_0002.TIF\n"), "image path prefix");
+    check(UltraCamInpho.joined("/work1/p", "a.tif").equals("/work1/p/a.tif") && UltraCamInpho.joined("D:\\img", "a.tif").equals("D:\\img\\a.tif")
+        && UltraCamInpho.joined("D:\\img\\", "a.tif").equals("D:\\img\\a.tif"), "prefix separators");
+
     // Command line.
     check(UltraCamInpho.main(new String[] {"--exteriors", eo.toString()}) == 2, "missing options exit 2");
     check(UltraCamInpho.main(new String[] {"--exteriors", eo.toString(), "--calibration-report", pdf.toString(), "--output", root.resolve("cli.prj").toString(), "--layout", "up"}) == 0

@@ -43,7 +43,15 @@ final class UltraCamInpho {
     }
   }
 
-  record Exterior(String name, double x, double y, double z, double omega, double phi, double kappa) {}
+  /** name is without an image extension; file is the name as listed when it had one (e.g. "a_0001.tif"), else null. */
+  record Exterior(String name, double x, double y, double z, double omega, double phi, double kappa, String file) {
+    /** The image file name: as listed, else the name with the given extension. */
+    String fileName(String ext) {
+      return file != null ? file : name + ext;
+    }
+  }
+
+  private static final Pattern IMAGE_EXTENSION = Pattern.compile("(?i)(.+)\\.(tif|tiff|jpg|jpeg|png|jp2)");
 
   static final List<String> LAYOUTS = List.of("auto", "along-track", "along-track-reversed", "up", "down");
 
@@ -52,7 +60,11 @@ final class UltraCamInpho {
    * layout, sensor format and camera ID. Several cameras go into one project file.
    */
   record CameraInput(
-      Path exteriors, Path report, Path images, String imageExtension, String layout, String sensor, String cameraId) {}
+      Path exteriors, Path report, Path images, String imageExtension, String layout, String sensor, String cameraId, String imagePathPrefix) {
+    CameraInput(Path exteriors, Path report, Path images, String imageExtension, String layout, String sensor, String cameraId) {
+      this(exteriors, report, images, imageExtension, layout, sensor, cameraId, null);
+    }
+  }
 
   /** Conversion settings; the GUI fills the same record. */
   record Settings(List<CameraInput> cameras, Path output, String angleUnit, Double terrainHeight) {
@@ -198,7 +210,9 @@ final class UltraCamInpho {
       Exterior e = null;
       if (f.length >= 7)
         try {
-          e = new Exterior(f[0], d(f[1]), d(f[2]), d(f[3]), d(f[4]), d(f[5]), d(f[6]));
+          Matcher named = IMAGE_EXTENSION.matcher(f[0]);
+          boolean hasExtension = named.matches();
+          e = new Exterior(hasExtension ? named.group(1) : f[0], d(f[1]), d(f[2]), d(f[3]), d(f[4]), d(f[5]), d(f[6]), hasExtension ? f[0] : null);
         } catch (NumberFormatException ignored) {
           // A header or other text line.
         }
@@ -319,7 +333,7 @@ final class UltraCamInpho {
         else files.put(e.name, p);
       }
       if (missing == exteriors.size())
-        throw new IllegalArgumentException("none of the " + exteriors.size() + " images (e.g. " + exteriors.get(0).name + ext + ") is in " + s.images);
+        throw new IllegalArgumentException("none of the " + exteriors.size() + " images (e.g. " + exteriors.get(0).fileName(ext) + ") is in " + s.images);
       if (missing > 0) warnings.add(missing + " of " + exteriors.size() + " images are not in " + s.images + " (written with " + ext + " names)");
     }
 
@@ -364,7 +378,7 @@ final class UltraCamInpho {
     }
     // The principal point offset turns with the pixel frame.
     double ppx = sensor.ppaXmm, ppy = sensor.ppaYmm, c = Math.round(Math.cos(kappaShift)), sn = Math.round(Math.sin(kappaShift));
-    double px = c * ppx + sn * ppy, py = -sn * ppx + c * ppy;
+    double px = c * ppx + sn * ppy + 0.0, py = -sn * ppx + c * ppy + 0.0; // + 0.0: no "-0.000000" in the file
 
     // Return strips have kappa near 200 gon; in degrees that would be near 180.
     if (toRad == Math.PI / 200 && exteriors.stream().allMatch(e -> Math.abs(e.kappa) <= 360) && exteriors.stream().anyMatch(e -> Math.abs(Math.abs(e.kappa) - 180) < 5)
@@ -427,7 +441,9 @@ final class UltraCamInpho {
         double[] r = cameraToWorld(e.omega * toRad, e.phi * toRad, e.kappa * toRad + p.kappaShift);
         Path file = p.files.get(e.name);
         Path folder = p.in.images();
-        String photoFile = file != null ? file.toAbsolutePath().toString() : folder != null ? folder.resolve(e.name + p.ext).toAbsolutePath().toString() : e.name + p.ext;
+        String prefix = p.in.imagePathPrefix();
+        String photoFile = prefix != null && !prefix.isBlank() ? joined(prefix.strip(), file != null ? file.getFileName().toString() : e.fileName(p.ext))
+            : file != null ? file.toAbsolutePath().toString() : folder != null ? folder.resolve(e.fileName(p.ext)).toAbsolutePath().toString() : e.fileName(p.ext);
         b.append("$PHOTO\n")
             .append("  $PHOTO_NUM : ").append(e.name).append('\n')
             .append("  $PHOTO_FILE : ").append(photoFile).append('\n')
@@ -443,6 +459,12 @@ final class UltraCamInpho {
         b.append("$END\n");
       }
     return b.toString();
+  }
+
+  /** A path prefix (possibly of another machine, not checked) and a file name, with the prefix's own separator. */
+  static String joined(String prefix, String name) {
+    if (prefix.endsWith("/") || prefix.endsWith("\\")) return prefix + name;
+    return prefix + (prefix.contains("/") || !prefix.contains("\\") ? "/" : "\\") + name;
   }
 
   /** "Jun-21-2019" as INPHO's dd/mm/yyyy; anything unreadable becomes 01/01/2000. */
@@ -531,6 +553,9 @@ final class UltraCamInpho {
                                     one uses the folder of the camera before it
         --image-extension EXT       extension used when an image is not found (default .tif;
                                     carried over like --images)
+        --image-path-prefix P       write $PHOTO_FILE as P/name.ext: the image folder on the
+                                    processing machine (e.g. a Linux server path); written as
+                                    text, not checked; carried over like --images
         --layout L                  stored pixels against the flight direction:
                                       auto (default): from the first image's size; without
                                         images the report's frame (along-track)
@@ -551,7 +576,7 @@ final class UltraCamInpho {
       """;
 
   static final List<String> CAMERA_OPTIONS =
-      List.of("--exteriors", "--calibration-report", "--images", "--image-extension", "--layout", "--sensor", "--camera-id");
+      List.of("--exteriors", "--calibration-report", "--images", "--image-extension", "--layout", "--sensor", "--camera-id", "--image-path-prefix");
   static final List<String> PROJECT_OPTIONS = List.of("--output", "--angle-unit", "--terrain-height");
 
   static int main(String[] args) {
@@ -598,7 +623,7 @@ final class UltraCamInpho {
 
   static Settings settings(List<Map<String, String>> cameraValues, Map<String, String> v) {
     List<CameraInput> cameras = new ArrayList<>();
-    String images = null, extension = ".tif";
+    String images = null, extension = ".tif", prefix = null;
     for (int n = 0; n < cameraValues.size(); n++) {
       Map<String, String> c = cameraValues.get(n);
       String which = cameraValues.size() > 1 ? "camera " + (n + 1) + ": " : "";
@@ -612,7 +637,8 @@ final class UltraCamInpho {
       if (!sensor.equals("pan") && !sensor.equals("ms")) throw new IllegalArgumentException(which + "--sensor must be pan or ms");
       images = c.getOrDefault("--images", images);
       extension = c.getOrDefault("--image-extension", extension);
-      cameras.add(new CameraInput(ext, report, images == null ? null : Path.of(images), extension, c.getOrDefault("--layout", "auto"), sensor, c.get("--camera-id")));
+      prefix = c.getOrDefault("--image-path-prefix", prefix);
+      cameras.add(new CameraInput(ext, report, images == null ? null : Path.of(images), extension, c.getOrDefault("--layout", "auto"), sensor, c.get("--camera-id"), prefix));
     }
     String terrain = v.get("--terrain-height");
     Double height;
