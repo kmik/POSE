@@ -440,6 +440,31 @@ final class MultiViewSgmRegression {
       check(ok, "gap carving removes (or sets far) only the dark covered gap pixels (" + nr + ")");
     }
 
+    // 13. --mvsgm-label-angle A: the depth step comes from a virtual neighbour at A degrees, not the widest one.
+    {
+      double focal = 500;
+      double[][] near2 = {shifts[2], shifts[3]}; // the two 5-unit neighbours only (narrower than the 6-unit pair)
+      MultiViewSgm.Labels wide = mv.labels(new ArrayList<>(samples), W, H, shifts, focal);
+      MultiViewSgm.Labels narrow = mv.labels(new ArrayList<>(samples), W, H, near2, focal);
+      check(wide.equals(mv.labels(new ArrayList<>(samples), W, H, shifts)) && narrow.step() > wide.step(),
+          "label angle off: step from the widest neighbour, unchanged without a focal length");
+      Options oa = TestSupport.options();
+      oa.mvsgmLabelAngle = 15;
+      MultiViewSgm ma = new MultiViewSgm(oa);
+      MultiViewSgm.Labels a1 = ma.labels(new ArrayList<>(samples), W, H, shifts, focal);
+      MultiViewSgm.Labels a2 = ma.labels(new ArrayList<>(samples), W, H, near2, focal);
+      double qm = .5 * (1 / FAR + 1 / NEAR);
+      double expected = ma.labelPixels / (focal * 2 * Math.tan(Math.toRadians(7.5)) / qm);
+      check(a1.equals(a2) && Math.abs(a1.step() - expected) <= 1e-12 * expected,
+          "label angle 15: the same step whatever the neighbours (" + a1.step() + " vs " + expected + ")");
+      Options ob = TestSupport.options();
+      ob.mvsgmLabelAngle = 30;
+      MultiViewSgm.Labels b = new MultiViewSgm(ob).labels(new ArrayList<>(samples), W, H, shifts, focal);
+      check(b.step() < a1.step() && b.count() > a1.count(), "a wider label angle gives finer steps and more labels");
+      check(ma.labels(new ArrayList<>(samples), W, H, shifts).equals(wide),
+          "label angle without a focal length (pair callers) keeps the widest-neighbour step");
+    }
+
     // 5. Options.
     java.nio.file.Path input;
     try {
@@ -463,6 +488,22 @@ final class MultiViewSgmRegression {
         && parsed.fusionSigmaK == 1 && parsed.mvsgmHalfPixel && parsed.mvsgmSubpixel.equals("data")
         && parsed.mvsgmPlanarSmooth == 3 && parsed.mvsgmPlanarResidual == .5 && parsed.mvsgmEdgeTrim == 2
         && parsed.mvsgmEdgeTrimLabels == 2 && parsed.mvsgmEdgeTrimCount == 2 && parsed.mvsgmEdgeTrimMedian, "mvsgm defaults");
+    check(parsed.mvsgmLabelAngle == 0, "mvsgm label angle off by default");
+    {
+      List<String> la = new ArrayList<>(args);
+      la.addAll(List.of("--mvsgm-label-angle", "15"));
+      Options laParsed = Options.parse(la.toArray(new String[0]));
+      check(laParsed.mvsgmLabelAngle == 15 && laParsed.copy().mvsgmLabelAngle == 15, "--mvsgm-label-angle parsed and copied");
+      la.set(la.size() - 1, "off");
+      check(Options.parse(la.toArray(new String[0])).mvsgmLabelAngle == 0, "--mvsgm-label-angle off");
+      la.set(la.size() - 1, "0.5");
+      try {
+        Options.parse(la.toArray(new String[0]));
+        check(false, "--mvsgm-label-angle 0.5 must be rejected");
+      } catch (IllegalArgumentException expected) {
+        check(expected.getMessage().contains("--mvsgm-label-angle"), "--mvsgm-label-angle out of range rejected");
+      }
+    }
     List<String> own = new ArrayList<>(args);
     own.addAll(List.of("--p2", "20", "--mvsgm-levels", "0", "--mvsgm-half-pixel", "off", "--mvsgm-edge-trim", "off"));
     Options ownParsed = Options.parse(own.toArray(new String[0]));

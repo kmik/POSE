@@ -152,11 +152,21 @@ final class MultiViewSgm {
     if (q.size() < 12)
       throw new IllegalArgumentException(
           "mvsgm needs at least 12 sparse points visible in image " + ref.id);
-    return labels(q, ref.width, ref.height, shifts);
+    return labels(q, ref.width, ref.height, shifts, cam.fx);
   }
 
   /** Labels from inverse-depth samples {q, anchor (1 = 3+ views)} of an image of the given size. */
   Labels labels(List<double[]> q, int width, int height, double[][] shifts) {
+    return labels(q, width, height, shifts, Double.NaN);
+  }
+
+  /**
+   * As above; with --mvsgm-label-angle A and the reference focal length (pixels) the step moves a
+   * pixel by {@code labelPixels} in a virtual neighbour seeing the mid-range depth at A degrees
+   * (baseline 2 d tan(A/2), motion focal x baseline per unit q) instead of in the widest neighbour,
+   * so label-counted settings mean the same depth difference whatever neighbours a camera has.
+   */
+  Labels labels(List<double[]> q, int width, int height, double[][] shifts, double focal) {
     q.sort(Comparator.comparingDouble(a -> a[0]));
     double low = q.get((int) Math.floor(.01 * (q.size() - 1)))[0];
     double high = q.get((int) Math.ceil(.99 * (q.size() - 1)))[0];
@@ -177,6 +187,8 @@ final class MultiViewSgm {
       }
     }
     if (!(motion > 0)) throw new IllegalArgumentException("mvsgm: no baseline between the neighbours");
+    if (o.mvsgmLabelAngle > 0 && focal > 0)
+      motion = focal * 2 * Math.tan(Math.toRadians(o.mvsgmLabelAngle) / 2) * 2 / (low + high);
     double step = labelPixels / motion;
     double margin = Math.max(16 * step, .02 * high);
     double lo = Math.max(step, low - margin), hi = high + margin;
@@ -2053,7 +2065,7 @@ final class MultiViewSgm {
         "min_angle_degrees", o.minAngle, "min_angle_rejected", narrowRejected.get(), "candidates", count,
         "handoff", "maps"));
     Json.write(dir.resolve("mvsgm.json"), Json.object(
-        "census_window", census, "best_k", k, "neighbours", neighbors, "label_pixels", labelPixels,
+        "census_window", census, "best_k", k, "neighbours", neighbors, "label_pixels", labelPixels, "label_angle_degrees", o.mvsgmLabelAngle,
         "levels", levels(), "consistency", phaseTwo, "cameras", cameraReports));
     System.out.printf(Locale.ROOT, "mvsgm: %,d of %,d depths consistent (%,d below --min-angle %.1f deg); %,d candidates (maps handed to fusion)%n",
         kept, considered, narrowRejected.get(), o.minAngle, count);
@@ -2473,7 +2485,7 @@ final class MultiViewSgm {
     if (inFlight > 1) {
       List<Object> parallel = parallelDepthMaps(frames, tracks, cameras, inFlight);
       Json.write(dir.resolve("mvsgm.json"), Json.object(
-          "census_window", census, "best_k", k, "neighbours", neighbors, "label_pixels", labelPixels,
+          "census_window", census, "best_k", k, "neighbours", neighbors, "label_pixels", labelPixels, "label_angle_degrees", o.mvsgmLabelAngle,
           "cameras", parallel, "cameras_in_flight", parallelReport));
       return parallel;
     }
@@ -2527,7 +2539,7 @@ final class MultiViewSgm {
       preparer.shutdownNow();
     }
     Json.write(dir.resolve("mvsgm.json"), Json.object(
-        "census_window", census, "best_k", k, "neighbours", neighbors, "label_pixels", labelPixels, "cameras", report));
+        "census_window", census, "best_k", k, "neighbours", neighbors, "label_pixels", labelPixels, "label_angle_degrees", o.mvsgmLabelAngle, "cameras", report));
     return report;
   }
 

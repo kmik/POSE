@@ -251,6 +251,8 @@ public final class Options {
   int mvsgmEdgeTrimCount = 1;
   // --mvsgm-edge-trim R,J,N,median: farther test against the 3x3 median of the labels (outlier-robust).
   boolean mvsgmEdgeTrimMedian;
+  // --mvsgm-label-angle A: depth step from a virtual neighbour at A degrees; 0 = from the widest neighbour.
+  public double mvsgmLabelAngle = 0;
   // --mvsgm-gap-carve R,J,F[,far]: image-guided crown-gap carving; 0 = off.
   int mvsgmGapCarve = 0;
   double mvsgmGapCarveLabels = 2, mvsgmGapCarveRatio = .8;
@@ -1066,6 +1068,9 @@ public final class Options {
           if (parts.length > 2) o.mvsgmEdgeTrimCount = Integer.parseInt(parts[2].strip());
           break;
         }
+        case "--mvsgm-label-angle":
+          o.mvsgmLabelAngle = v.strip().equalsIgnoreCase("off") ? 0 : number(v.strip());
+          break;
         case "--mvsgm-gap-carve": {
           String t = v.strip().toLowerCase(Locale.ROOT);
           if (t.equals("off")) {
@@ -2110,6 +2115,8 @@ public final class Options {
           || o.mvsgmEdgeTrim > 0 && o.mvsgmEdgeTrimCount > (2 * o.mvsgmEdgeTrim + 1) * (2 * o.mvsgmEdgeTrim + 1) - 1)
         throw new IllegalArgumentException("--mvsgm-edge-trim must be off or R,J,N with R 0..8 pixels, J >0..64 labels"
             + " and N 1..(2R+1)^2-1 farther neighbours");
+      if (!(o.mvsgmLabelAngle == 0 || o.mvsgmLabelAngle >= 1 && o.mvsgmLabelAngle <= 60))
+        throw new IllegalArgumentException("--mvsgm-label-angle must be off or 1..60 degrees");
       if (o.mvsgmGapCarve < 0 || o.mvsgmGapCarve > 8 || !(o.mvsgmGapCarveLabels > 0) || o.mvsgmGapCarveLabels > 64
           || !(o.mvsgmGapCarveRatio > 0) || o.mvsgmGapCarveRatio > 1)
         throw new IllegalArgumentException("--mvsgm-gap-carve must be off or R[,J[,F[,far]]] with R 0..8 pixels, J >0..64 labels and F >0..1");
@@ -2660,6 +2667,7 @@ public final class Options {
     out.mvsgmPlanarResidual = mvsgmPlanarResidual;
     out.mvsgmPlanarBand = mvsgmPlanarBand;
     out.mvsgmPlanarTexture = mvsgmPlanarTexture;
+    out.mvsgmLabelAngle = mvsgmLabelAngle;
     out.mvsgmGapCarve = mvsgmGapCarve;
     out.mvsgmGapCarveLabels = mvsgmGapCarveLabels;
     out.mvsgmGapCarveRatio = mvsgmGapCarveRatio;
@@ -3270,6 +3278,15 @@ Point filtering and multi-view fusion:
       side of a jump; if its reference gray value is below F (0.8 when omitted) times the 90th-percentile
       gray of the near-side depths around it, it is a dark gap or shadow that matching covered
       with the crown: it is removed, or with far takes the median of the farther depths.
+  --mvsgm-label-angle off|A
+      mvsgm (default off): size the depth step (one label) from a fixed triangulation angle
+      instead of from each camera's widest neighbour: one label moves the image by one pixel
+      in a virtual neighbour seeing the scene at A degrees (1..60). Off, the step depends on
+      how far the widest chosen neighbour is (long flight lines: about 20 degrees with 8
+      neighbours; a short block or crop: 10..15), so every label-counted setting (--p1, --p2,
+      --mvsgm-planar-smooth, --mvsgm-edge-trim, --mvsgm-gap-carve, --mvsgm-consistency-labels)
+      means a different height difference on different data. With A fixed they mean the
+      same everywhere. 15 matches the 1 km UltraCam crop the forest canopy setting was tuned on.
   --mvsgm-edge-trim off|R[,J[,N[,median]]]
       mvsgm (default 2,2,2,median): removes depths that have a farther depth, by more than J
       labels (default 2; one label is about one pixel of image motion), within R pixels

@@ -435,7 +435,7 @@ final class MvsgmWindow implements AutoCloseable {
         "inconsistent_rejected", considered - kept, "candidates", kept, "handoff", "maps"));
     Json.write(o.output.resolve("05_stereo/mvsgm/mvsgm.json"), Json.object(
         "census_window", mvs.census, "best_k", mvs.k, "neighbours", mvs.neighbors,
-        "label_pixels", mvs.labelPixels, "levels", mvs.levels(), "consistency", mvs.phaseTwo,
+        "label_pixels", mvs.labelPixels, "label_angle_degrees", o.mvsgmLabelAngle, "levels", mvs.levels(), "consistency", mvs.phaseTwo,
         "cameras", cameras, "window", report()));
     RunTelemetry.recordTotal("Multi-view SGM depth maps", depthNanos, cameraCount);
     RunTelemetry.recordTotal("Multi-view consistency", consistencyNanos, cameraCount);
