@@ -229,6 +229,7 @@ so default run settings and reports are unchanged; recorded in `05_stereo/mvsgm/
 | `--mvsgm-planar-smooth R,T,J,G` | G 0 (off) | fourth value G: planar smoothing only where the gray RMS deviation over the window is at most G (textured canopy keeps its labels) |
 | `--mvsgm-gap-carve R[,J[,F[,far]]]` | off | removes labels on the near side of a depth jump (farther label within R pixels, more than J labels away) whose gray is below F x the 90th-percentile gray of the near side: dark gaps between crowns that SGM filled |
 | `--mvsgm-label-angle A` | off | one label = one pixel of motion in a virtual neighbour at A degrees instead of in the widest chosen neighbour, so the label-counted settings mean the same height difference on long flight lines and small blocks |
+| `--mvsgm-edge-trim-keep W` | off | experimental: the edge trim keeps a near-side label when a grey opening of W x W pixels drops at least half way to the farther label (an object narrower than W, such as a small crown) |
 
 For forest canopy (separate tree crowns at `high`):
 `--p1 2 --sgm-p1-edge-scale 4 --p2 32 --mvsgm-planar-smooth 3,0.5,1.5,12 --mvsgm-gap-carve 4,2,0.8 --fusion-free-space strict --mvsgm-label-angle 15`.

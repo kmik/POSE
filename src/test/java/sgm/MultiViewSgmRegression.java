@@ -465,6 +465,76 @@ final class MultiViewSgmRegression {
           "label angle without a focal length (pair callers) keeps the widest-neighbour step");
     }
 
+    // 14. --mvsgm-edge-trim-keep W: near objects narrower than W keep their edges, wider ones are trimmed.
+    {
+      int tw = 44, th = 30;
+      float[] lab = new float[tw * th];
+      for (int y = 4; y < 24; y++) for (int x = 4; x < 24; x++) lab[y * tw + x] = 10; // 20 px wide
+      for (int y = 10; y < 16; y++) for (int x = 30; x < 36; x++) lab[y * tw + x] = 10; // 6 px wide
+      lab[2 * tw + 40] = Float.NaN;
+      float[] plain = lab.clone(), sized = lab.clone();
+      long plainRemoved = mv.edgeTrim(plain, tw, th, 2, 2, 1, false);
+      long[] kept = new long[1];
+      long sizedRemoved = mv.edgeTrim(sized, tw, th, 2, 2, 1, false, 12, kept);
+      boolean smallWhole = true, bigSame = true;
+      for (int y = 0; y < th; y++)
+        for (int x = 0; x < tw; x++) {
+          int p = y * tw + x;
+          if (x >= 30 && x < 36 && y >= 10 && y < 16) smallWhole &= sized[p] == 10;
+          else bigSame &= Float.compare(sized[p], plain[p]) == 0;
+        }
+      check(plainRemoved == 144 + 32 && sizedRemoved == 144 && kept[0] == 32 && smallWhole && bigSame,
+          "size-aware trim keeps the 6 px box whole and trims the 20 px box as before (" + plainRemoved + ", "
+              + sizedRemoved + ", kept " + kept[0] + ")");
+      float[] wide = lab.clone();
+      long[] k2 = new long[1];
+      check(mv.edgeTrim(wide, tw, th, 2, 2, 1, false, 24, k2) == 0 && k2[0] == 176,
+          "a keep width above both boxes keeps every edge");
+      // A rough wide object (a crown whose labels vary by 4, more than J) still loses its outer 2-pixel ring.
+      float[] rough = new float[tw * th];
+      for (int y = 4; y < 24; y++) for (int x = 4; x < 24; x++) rough[y * tw + x] = (x + y) % 2 == 0 ? 20 : 16;
+      mv.edgeTrim(rough, tw, th, 2, 2, 1, false, 12, null);
+      boolean ringGone = true;
+      for (int y = 4; y < 24; y++)
+        for (int x = 4; x < 24; x++)
+          if (x < 6 || x >= 22 || y < 6 || y >= 22) ringGone &= Float.isNaN(rough[y * tw + x]);
+      check(ringGone, "size-aware trim still trims the outer edge of a rough wide object");
+      float[] off = lab.clone();
+      check(mv.edgeTrim(off, tw, th, 2, 2, 1, false, 0, null) == plainRemoved && Arrays.equals(off, plain),
+          "keep 0 is the plain trim");
+      // The separable opening equals a brute-force square opening (NaN ignored), odd and even sizes.
+      java.util.Random rnd = new java.util.Random(7);
+      float[] noise = new float[tw * th];
+      for (int i = 0; i < noise.length; i++) noise[i] = rnd.nextInt(10) == 0 ? Float.NaN : rnd.nextInt(20);
+      boolean openSame = true;
+      for (int size : new int[] {3, 4, 7}) {
+        float[] fast = mv.opening(noise, tw, th, size);
+        int lo = (size - 1) / 2, hi = size / 2;
+        float[] er = new float[noise.length];
+        for (int y = 0; y < th; y++)
+          for (int x = 0; x < tw; x++) {
+            float m = Float.NaN;
+            for (int yy = Math.max(0, y - lo); yy <= Math.min(th - 1, y + hi); yy++)
+              for (int xx = Math.max(0, x - lo); xx <= Math.min(tw - 1, x + hi); xx++) {
+                float u = noise[yy * tw + xx];
+                if (!Float.isNaN(u) && !(u >= m)) m = u;
+              }
+            er[y * tw + x] = m;
+          }
+        for (int y = 0; y < th; y++)
+          for (int x = 0; x < tw; x++) {
+            float m = Float.NaN;
+            for (int yy = Math.max(0, y - hi); yy <= Math.min(th - 1, y + lo); yy++)
+              for (int xx = Math.max(0, x - hi); xx <= Math.min(tw - 1, x + lo); xx++) {
+                float u = er[yy * tw + xx];
+                if (!Float.isNaN(u) && !(u <= m)) m = u;
+              }
+            openSame &= Float.compare(m, fast[y * tw + x]) == 0;
+          }
+      }
+      check(openSame, "separable opening equals the brute-force square opening");
+    }
+
     // 5. Options.
     java.nio.file.Path input;
     try {
@@ -502,6 +572,25 @@ final class MultiViewSgmRegression {
         check(false, "--mvsgm-label-angle 0.5 must be rejected");
       } catch (IllegalArgumentException expected) {
         check(expected.getMessage().contains("--mvsgm-label-angle"), "--mvsgm-label-angle out of range rejected");
+      }
+    }
+    check(parsed.mvsgmEdgeTrimKeep == 0, "size-aware edge trim off by default");
+    {
+      List<String> keep = new ArrayList<>(args);
+      keep.addAll(List.of("--mvsgm-edge-trim-keep", "20"));
+      Options kp = Options.parse(keep.toArray(new String[0]));
+      check(kp.mvsgmEdgeTrimKeep == 20 && kp.copy().mvsgmEdgeTrimKeep == 20 && kp.mvsgmEdgeTrim == 2,
+          "--mvsgm-edge-trim-keep parsed and copied; the default trim stays on");
+      keep.set(keep.size() - 1, "off");
+      check(Options.parse(keep.toArray(new String[0])).mvsgmEdgeTrimKeep == 0, "--mvsgm-edge-trim-keep off");
+      for (String bad : new String[] {"2", "65"}) {
+        keep.set(keep.size() - 1, bad);
+        try {
+          Options.parse(keep.toArray(new String[0]));
+          check(false, "--mvsgm-edge-trim-keep " + bad + " must be rejected");
+        } catch (IllegalArgumentException expected) {
+          check(expected.getMessage().contains("--mvsgm-edge-trim-keep"), "--mvsgm-edge-trim-keep " + bad + " rejected");
+        }
       }
     }
     List<String> own = new ArrayList<>(args);

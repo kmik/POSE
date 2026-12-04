@@ -1552,7 +1552,9 @@ final class MultiViewSgm {
     long speckles = CensusSgm.removeSpeckles(label, w, h, o.speckleSize, 1.0, o.speckleConnectivity);
     long carved = o.mvsgmGapCarve > 0
         ? gapCarve(label, w, h, ref.gray, o.mvsgmGapCarve, o.mvsgmGapCarveLabels, o.mvsgmGapCarveRatio, o.mvsgmGapCarveFar) : 0;
-    long trimmed = o.mvsgmEdgeTrim > 0 ? edgeTrim(label, w, h, o.mvsgmEdgeTrim, o.mvsgmEdgeTrimLabels, o.mvsgmEdgeTrimCount, o.mvsgmEdgeTrimMedian) : 0;
+    long[] trimKept = new long[1];
+    long trimmed = o.mvsgmEdgeTrim > 0
+        ? edgeTrim(label, w, h, o.mvsgmEdgeTrim, o.mvsgmEdgeTrimLabels, o.mvsgmEdgeTrimCount, o.mvsgmEdgeTrimMedian, o.mvsgmEdgeTrimKeep, trimKept) : 0;
     long planar = o.mvsgmPlanarSmooth > 0
         ? planarSmooth(label, w, h, o.mvsgmPlanarSmooth, o.mvsgmPlanarResidual, o.mvsgmPlanarBand,
             o.mvsgmPlanarTexture > 0 ? ref.gray : null, o.mvsgmPlanarTexture) : 0;
@@ -1575,6 +1577,7 @@ final class MultiViewSgm {
         "uniqueness_rejected", ambiguous, "selected", selected, "median_changed", median,
         "speckle_rejected", speckles, "valid", valid);
     if (o.mvsgmEdgeTrim > 0) report.put("edge_trimmed", trimmed);
+    if (o.mvsgmEdgeTrim > 0 && o.mvsgmEdgeTrimKeep > 0) report.put("edge_trim_kept_narrow", trimKept[0]);
     if (o.mvsgmPlanarSmooth > 0) report.put("planar_smoothed", planar);
     if (o.mvsgmGapCarve > 0) report.put("gap_carved", carved);
     if (dataFit) {
@@ -1830,11 +1833,26 @@ final class MultiViewSgm {
    * so isolated far outliers do not count as a background.
    */
   long edgeTrim(float[] label, int w, int h, int r, double jump, int needed, boolean median) {
+    return edgeTrim(label, w, h, r, jump, needed, median, 0, null);
+  }
+
+  /**
+   * As above; with {@code keep} > 0 (--mvsgm-edge-trim-keep W, keep = W pixels) the trim is
+   * size-aware: a depth whose grey opening over a W x W square drops at least halfway down to the
+   * farthest label within R (the background of the jump) belongs to a near object narrower than about
+   * W pixels (a small crown, a narrow roof part) and is kept; on wider objects the opening stays near
+   * the surface (also on rough crowns), and their edges are trimmed as before. The opening uses the
+   * same labels as the farther test (the 3x3 medians with {@code median}) and ignores missing depths.
+   * {@code kept}, when given, receives the number of depths kept this way (that the plain trim would
+   * have removed).
+   */
+  long edgeTrim(float[] label, int w, int h, int r, double jump, int needed, boolean median, int keep, long[] kept) {
     float[] src = label.clone();
     float[] ref = median ? median3(src, w, h) : src;
-    long[] removed = new long[h];
+    float[] open = keep > 0 ? opening(ref, w, h, keep) : null;
+    long[] removed = new long[h], spared = new long[h];
     parallel(h, y -> {
-      long n = 0;
+      long n = 0, s = 0;
       for (int x = 0; x < w; x++) {
         int p = y * w + x;
         float v = src[p];
@@ -1845,17 +1863,72 @@ final class MultiViewSgm {
           for (int xx = Math.max(0, x - r); xx <= Math.min(w - 1, x + r); xx++) {
             float u = ref[yy * w + xx];
             if (Float.isFinite(u) && u < v - jump && ++farther >= needed) {
-              label[p] = Float.NaN;
-              n++;
+              if (open != null && narrow(ref, w, h, x, y, r, v, open[p])) s++;
+              else {
+                label[p] = Float.NaN;
+                n++;
+              }
               break search;
             }
           }
       }
       removed[y] = n;
+      spared[y] = s;
     });
-    long total = 0;
-    for (long n : removed) total += n;
+    long total = 0, keptTotal = 0;
+    for (int y = 0; y < h; y++) {
+      total += removed[y];
+      keptTotal += spared[y];
+    }
+    if (kept != null) kept[0] = keptTotal;
     return total;
+  }
+
+  /** Size-aware trim test: the opening {@code open} at (x, y) lies in the lower half of the jump from v down to the farthest label within r. */
+  static boolean narrow(float[] ref, int w, int h, int x, int y, int r, float v, float open) {
+    float far = Float.NaN;
+    for (int yy = Math.max(0, y - r); yy <= Math.min(h - 1, y + r); yy++)
+      for (int xx = Math.max(0, x - r); xx <= Math.min(w - 1, x + r); xx++) {
+        float u = ref[yy * w + xx];
+        if (Float.isFinite(u) && !(u >= far)) far = u;
+      }
+    return Float.isFinite(open) && Float.isFinite(far) && open - far <= .5 * (v - far);
+  }
+
+  /**
+   * Grey opening (minimum, then maximum) of the labels over a size x size square, ignoring missing
+   * values; NaN where the square holds none. Separable, so exact for the square. Larger labels are
+   * nearer surfaces, so the opening removes near structures narrower than the square.
+   */
+  float[] opening(float[] v, int w, int h, int size) {
+    int lo = (size - 1) / 2, hi = size / 2;
+    return extreme(extreme(v, w, h, lo, hi, false), w, h, hi, lo, true);
+  }
+
+  /** Separable square minimum (or maximum) over offsets -lo..hi in x and y, NaN ignored. */
+  float[] extreme(float[] v, int w, int h, int lo, int hi, boolean max) {
+    float[] rows = new float[v.length], out = new float[v.length];
+    parallel(h, y -> {
+      int base = y * w;
+      for (int x = 0; x < w; x++) {
+        float best = Float.NaN;
+        for (int xx = Math.max(0, x - lo), end = Math.min(w - 1, x + hi); xx <= end; xx++) {
+          float u = v[base + xx];
+          if (Float.isFinite(u) && (!Float.isFinite(best) || (max ? u > best : u < best))) best = u;
+        }
+        rows[base + x] = best;
+      }
+    });
+    parallel(h, y -> {
+      int base = y * w;
+      for (int x = 0; x < w; x++) out[base + x] = Float.NaN;
+      for (int yy = Math.max(0, y - lo), end = Math.min(h - 1, y + hi); yy <= end; yy++)
+        for (int x = 0, row = yy * w; x < w; x++) {
+          float u = rows[row + x], best = out[base + x];
+          if (Float.isFinite(u) && (!Float.isFinite(best) || (max ? u > best : u < best))) out[base + x] = u;
+        }
+    });
+    return out;
   }
 
   static long count(boolean[] b) {

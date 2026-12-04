@@ -251,6 +251,8 @@ public final class Options {
   int mvsgmEdgeTrimCount = 1;
   // --mvsgm-edge-trim R,J,N,median: farther test against the 3x3 median of the labels (outlier-robust).
   boolean mvsgmEdgeTrimMedian;
+  // --mvsgm-edge-trim-keep W: size-aware edge trim, keeps near objects narrower than about W pixels; 0 = off.
+  public int mvsgmEdgeTrimKeep = 0;
   // --mvsgm-label-angle A: depth step from a virtual neighbour at A degrees; 0 = from the widest neighbour.
   public double mvsgmLabelAngle = 0;
   // --mvsgm-gap-carve R,J,F[,far]: image-guided crown-gap carving; 0 = off.
@@ -1068,6 +1070,9 @@ public final class Options {
           if (parts.length > 2) o.mvsgmEdgeTrimCount = Integer.parseInt(parts[2].strip());
           break;
         }
+        case "--mvsgm-edge-trim-keep":
+          o.mvsgmEdgeTrimKeep = v.strip().equalsIgnoreCase("off") ? 0 : Integer.parseInt(v.strip());
+          break;
         case "--mvsgm-label-angle":
           o.mvsgmLabelAngle = v.strip().equalsIgnoreCase("off") ? 0 : number(v.strip());
           break;
@@ -2115,6 +2120,8 @@ public final class Options {
           || o.mvsgmEdgeTrim > 0 && o.mvsgmEdgeTrimCount > (2 * o.mvsgmEdgeTrim + 1) * (2 * o.mvsgmEdgeTrim + 1) - 1)
         throw new IllegalArgumentException("--mvsgm-edge-trim must be off or R,J,N with R 0..8 pixels, J >0..64 labels"
             + " and N 1..(2R+1)^2-1 farther neighbours");
+      if (o.mvsgmEdgeTrimKeep != 0 && (o.mvsgmEdgeTrimKeep < 3 || o.mvsgmEdgeTrimKeep > 64))
+        throw new IllegalArgumentException("--mvsgm-edge-trim-keep must be off or 3..64 pixels");
       if (!(o.mvsgmLabelAngle == 0 || o.mvsgmLabelAngle >= 1 && o.mvsgmLabelAngle <= 60))
         throw new IllegalArgumentException("--mvsgm-label-angle must be off or 1..60 degrees");
       if (o.mvsgmGapCarve < 0 || o.mvsgmGapCarve > 8 || !(o.mvsgmGapCarveLabels > 0) || o.mvsgmGapCarveLabels > 64
@@ -2663,6 +2670,7 @@ public final class Options {
     out.mvsgmEdgeTrimLabels = mvsgmEdgeTrimLabels;
     out.mvsgmEdgeTrimCount = mvsgmEdgeTrimCount;
     out.mvsgmEdgeTrimMedian = mvsgmEdgeTrimMedian;
+    out.mvsgmEdgeTrimKeep = mvsgmEdgeTrimKeep;
     out.mvsgmPlanarSmooth = mvsgmPlanarSmooth;
     out.mvsgmPlanarResidual = mvsgmPlanarResidual;
     out.mvsgmPlanarBand = mvsgmPlanarBand;
@@ -3296,7 +3304,17 @@ Point filtering and multi-view fusion:
       larger N ignores scattered far outliers (noisy shadows) and keeps the depths around
       them. ,median compares against the 3x3 median of the depths, so scattered outliers
       (dark shadows) do not trigger the trim while a real background still does.
-      them. 2,2 suits 0.5 m aerial pixels. A single pass per depth map.
+      2,2 suits 0.5 m aerial pixels. A single pass per depth map.
+  --mvsgm-edge-trim-keep off|W
+      mvsgm (default off): size-aware --mvsgm-edge-trim. Near objects narrower than about W
+      pixels (3..64) are not trimmed: a depth is kept when the grey opening of the depths
+      over a W x W square drops at least halfway down to the background of the jump (the
+      object does not hold a W x W square: a small crown, a narrow roof part), while the
+      edges of wider objects, rough crowns included, are trimmed as before. Plain trimming wears small
+      crowns away (lone small trees, small trees beside tall ones); turning it off keeps
+      them but fattens every crown and roughens roofs. Choose W as the widest object to
+      protect, in pixels of the matched images (a 3 m crown at 0.15 m pixels: 20). Depths
+      kept this way are counted as edge_trim_kept_narrow in mvsgm.json.
   --dense-checkpoint off|auto|MINUTES
       mvsgm with overlap-window fusion: save a checkpoint every MINUTES (auto = 30)
       between two fused cameras. If the dense step is interrupted (killed, server
